@@ -1,17 +1,31 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   CaptionLanguage,
   CaptionSegment,
   ClipItem,
   SocialPlatform,
-} from '../src/types/studio';
-import type { YouTubeMetadataResult } from './youtube';
+} from '../src/types/studio.ts';
+import type { YouTubeMetadataResult } from './youtube.ts';
+
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+export class GeminiApiError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.name = 'GeminiApiError';
+    this.statusCode = statusCode;
+  }
+}
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. Check your API key in Settings > Secrets.'
+    throw new GeminiApiError(
+      'GEMINI_API_KEY is missing on the server. Add GEMINI_API_KEY in Settings > Secrets (or Cloud Run Variables & Secrets) and retry.',
+      503
     );
   }
   return new GoogleGenAI({
@@ -22,6 +36,164 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function parseFriendlyGeminiError(err: unknown): {
+  message: string;
+  statusCode: number;
+  retryable: boolean;
+} {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Unknown AI error');
+  let code = 500;
+  let msg = raw;
+
+  // Unwrap nested JSON error strings returned by @google/genai
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { code?: number; message?: string; status?: string };
+      code?: number;
+      message?: string;
+    };
+    const inner = parsed.error ?? parsed;
+    if (typeof inner.code === 'number') code = inner.code;
+    if (typeof inner.message === 'string' && inner.message.trim()) {
+      msg = inner.message.trim();
+    }
+  } catch {
+    // Plain text message
+  }
+
+  const lower = `${raw} ${msg}`.toLowerCase();
+
+  if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || code === 401) {
+    return {
+      message: 'The configured GEMINI_API_KEY is invalid. Check your key in Settings > Secrets or Cloud Run Variables.',
+      statusCode: 401,
+      retryable: false,
+    };
+  }
+
+  if (lower.includes('permission_denied') || code === 403) {
+    return {
+      message: 'Permission denied by Gemini API. Check your API key permissions in Settings > Secrets.',
+      statusCode: 403,
+      retryable: false,
+    };
+  }
+
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('overloaded')) {
+    return {
+      message: 'Gemini is temporarily experiencing high demand. Please retry in a few seconds.',
+      statusCode: 503,
+      retryable: true,
+    };
+  }
+
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return {
+      message: 'Gemini API rate limit reached. Wait a moment and try again, or check your quota in Settings > Secrets.',
+      statusCode: 429,
+      retryable: true,
+    };
+  }
+
+  if (lower.includes('fetch failed') || lower.includes('econnreset') || lower.includes('timeout')) {
+    return {
+      message: 'Temporary network issue reaching Gemini API. Please try again.',
+      statusCode: 503,
+      retryable: true,
+    };
+  }
+
+  return {
+    message: msg.slice(0, 260),
+    statusCode: code >= 400 && code < 600 ? code : 500,
+    retryable: code >= 500,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function generateStructuredJson<T>(params: {
+  contents: string;
+  systemInstruction?: string;
+  responseSchema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+
+  const attempts: Array<{
+    model: string;
+    delayMs: number;
+    thinkingLevel: ThinkingLevel;
+    maxOutputTokens?: number;
+  }> = [
+    { model: PRIMARY_MODEL, delayMs: 0, thinkingLevel: ThinkingLevel.LOW },
+    { model: PRIMARY_MODEL, delayMs: 800, thinkingLevel: ThinkingLevel.LOW },
+    {
+      model: FALLBACK_MODEL,
+      delayMs: 300,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      maxOutputTokens: 4096,
+    },
+    {
+      model: FALLBACK_MODEL,
+      delayMs: 1000,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      maxOutputTokens: 4096,
+    },
+  ];
+
+  let lastParsed = {
+    message: 'Unable to reach Gemini right now. Please try again.',
+    statusCode: 503,
+    retryable: true,
+  };
+
+  for (const step of attempts) {
+    if (step.delayMs > 0) {
+      await sleep(step.delayMs);
+    }
+
+    try {
+      const config: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        responseSchema: params.responseSchema,
+        thinkingConfig: { thinkingLevel: step.thinkingLevel },
+      };
+      if (params.systemInstruction) {
+        config.systemInstruction = params.systemInstruction;
+      }
+      if (step.maxOutputTokens) {
+        config.maxOutputTokens = step.maxOutputTokens;
+      }
+
+      const response = await ai.models.generateContent({
+        model: step.model,
+        contents: params.contents,
+        config,
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        throw new Error('Model returned an empty JSON response.');
+      }
+
+      // Validate JSON inside the retry loop so truncated/malformed outputs automatically retry
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastParsed = parseFriendlyGeminiError(err);
+      console.warn(
+        `[gemini] ${step.model} failed (${lastParsed.statusCode}): ${lastParsed.message}`
+      );
+      if (!lastParsed.retryable) {
+        throw new GeminiApiError(lastParsed.message, lastParsed.statusCode);
+      }
+    }
+  }
+
+  throw new GeminiApiError(lastParsed.message, lastParsed.statusCode);
 }
 
 function getLanguageInstruction(language: CaptionLanguage): string {
@@ -42,14 +214,13 @@ export async function extractViralClipsWithGemini(params: {
   language: CaptionLanguage;
   clipCount?: number;
 }): Promise<ClipItem[]> {
-  const ai = getGeminiClient();
   const count = Math.max(2, Math.min(5, params.clipCount ?? 4));
   const { metadata } = params;
 
   const transcriptSample =
     metadata.transcript.length > 0
       ? metadata.transcript
-          .slice(0, 220)
+          .slice(0, 180)
           .map((line) => `[${line.start.toFixed(1)}s] ${line.text}`)
           .join('\n')
       : 'No public transcript tracks were available. Generate realistic, tightly timed clip windows within the video duration based on the video title, channel topic, and structure.';
@@ -66,63 +237,14 @@ export async function extractViralClipsWithGemini(params: {
     `Transcript with timestamps:`,
     transcriptSample,
     ``,
-    `Requirements:`,
+    `Requirements (keep every string concise and never repeat text):`,
     `1. Return exactly ${count} distinct, non-overlapping clips.`,
-    `2. Each clip must be between 22 and 52 seconds long, strictly within 0 to ${maxClipEnd} seconds.`,
-    `3. Every clip must contain 6 to 10 sequential, tightly timed caption segments covering from startTime to endTime with NO gaps and NO overlaps. Keep each caption line crisp (5 to 11 words) so it looks great burned into a 9:16 vertical video.`,
-    `4. Include a catchy short-form socialTitle (under 80 chars), a concise socialDescription, a clear 1-line hookReason, and 4 relevant hashtags starting with #.`,
+    `2. Each clip must be between 22 and 48 seconds long, strictly within 0 to ${maxClipEnd} seconds.`,
+    `3. Every clip must contain 5 to 8 sequential, tightly timed caption segments covering from startTime to endTime. Each caption text must be 5 to 10 words max.`,
+    `4. Include a concise title (max 70 chars), 1-line hookReason (max 90 chars), socialTitle (max 80 chars), socialDescription (max 180 chars), and 4 hashtags starting with #.`,
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      systemInstruction:
-        'You are an expert short-form video editor specializing in YouTube Shorts and Instagram Reels retention, hooks, and synchronized on-screen captions. Always return strict valid JSON matching the requested schema.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          clips: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                hookReason: { type: Type.STRING },
-                startTime: { type: Type.NUMBER },
-                endTime: { type: Type.NUMBER },
-                socialTitle: { type: Type.STRING },
-                socialDescription: { type: Type.STRING },
-                hashtags: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                captions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      start: { type: Type.NUMBER },
-                      end: { type: Type.NUMBER },
-                      text: { type: Type.STRING },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
-
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response while analyzing this video.');
-  }
-
-  const parsed = JSON.parse(rawText) as {
+  const parsed = await generateStructuredJson<{
     clips?: Array<{
       title?: string;
       hookReason?: string;
@@ -133,10 +255,60 @@ export async function extractViralClipsWithGemini(params: {
       hashtags?: string[];
       captions?: Array<{ start?: number; end?: number; text?: string }>;
     }>;
-  };
+  }>({
+    contents: prompt,
+    systemInstruction:
+      'You are an expert short-form video editor specializing in YouTube Shorts and Instagram Reels retention, hooks, and synchronized on-screen captions. Return compact, clean JSON matching the schema with zero repetition.',
+    responseSchema: {
+      type: Type.OBJECT,
+      required: ['clips'],
+      properties: {
+        clips: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            required: [
+              'title',
+              'hookReason',
+              'startTime',
+              'endTime',
+              'socialTitle',
+              'socialDescription',
+              'hashtags',
+              'captions',
+            ],
+            properties: {
+              title: { type: Type.STRING },
+              hookReason: { type: Type.STRING },
+              startTime: { type: Type.NUMBER },
+              endTime: { type: Type.NUMBER },
+              socialTitle: { type: Type.STRING },
+              socialDescription: { type: Type.STRING },
+              hashtags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              captions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['start', 'end', 'text'],
+                  properties: {
+                    start: { type: Type.NUMBER },
+                    end: { type: Type.NUMBER },
+                    text: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
 
   if (!Array.isArray(parsed.clips) || parsed.clips.length === 0) {
-    throw new Error('Could not extract clips from the video response.');
+    throw new GeminiApiError('Could not extract clips from the video response.', 502);
   }
 
   return parsed.clips.map((c, idx) => {
@@ -203,30 +375,25 @@ export async function translateCaptionsWithGemini(params: {
   captions: CaptionSegment[];
   targetLanguage: CaptionLanguage;
 }): Promise<CaptionSegment[]> {
-  const ai = getGeminiClient();
   const payload = params.captions.map((c) => ({ id: c.id, text: c.text }));
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const rawText = await generateStructuredJson({
     contents: [
       `Translate or adapt the following short-form video caption lines.`,
       `Target Style: ${getLanguageInstruction(params.targetLanguage)}`,
       `Keep every line punchy, spoken, and close in length to the original so it fits on a 9:16 mobile screen. Preserve the exact id for each item.`,
       `Input JSON: ${JSON.stringify(payload)}`,
     ].join('\n'),
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        items: {
+          type: Type.ARRAY,
           items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                text: { type: Type.STRING },
-              },
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              text: { type: Type.STRING },
             },
           },
         },
@@ -234,7 +401,7 @@ export async function translateCaptionsWithGemini(params: {
     },
   });
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = JSON.parse(rawText) as {
     items?: Array<{ id?: string; text?: string }>;
   };
   const map = new Map<string, string>();
@@ -247,7 +414,7 @@ export async function translateCaptionsWithGemini(params: {
   return params.captions.map((c) => ({
     ...c,
     text: map.get(c.id) || c.text,
-    words: undefined, // re-time words smoothly for updated text
+    words: undefined,
   }));
 }
 
@@ -257,13 +424,11 @@ export async function optimizeSocialCopyWithGemini(params: {
   platforms: SocialPlatform[];
   language: CaptionLanguage;
 }): Promise<{ socialTitle: string; socialDescription: string; hashtags: string[] }> {
-  const ai = getGeminiClient();
   const platformLabel = params.platforms
     .map((p) => (p === 'youtube' ? 'YouTube Shorts' : 'Instagram Reels'))
     .join(' and ');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const rawText = await generateStructuredJson({
     contents: [
       `Write an engaging social media title, short description, and 5 discoverable hashtags for ${platformLabel || 'YouTube Shorts and Instagram Reels'}.`,
       `Language: ${getLanguageInstruction(params.language)}`,
@@ -271,23 +436,20 @@ export async function optimizeSocialCopyWithGemini(params: {
       `Spoken Captions: ${params.captionTranscript}`,
       `Keep socialTitle under 75 characters and punchy without clickbait clichés.`,
     ].join('\n'),
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          socialTitle: { type: Type.STRING },
-          socialDescription: { type: Type.STRING },
-          hashtags: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        socialTitle: { type: Type.STRING },
+        socialDescription: { type: Type.STRING },
+        hashtags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
         },
       },
     },
   });
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = JSON.parse(rawText) as {
     socialTitle?: string;
     socialDescription?: string;
     hashtags?: string[];

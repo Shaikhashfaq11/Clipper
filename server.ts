@@ -1,15 +1,16 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
-import { fetchYouTubeVideoData } from './server/youtube';
+import { fetchYouTubeVideoData } from './server/youtube.ts';
 import {
+  GeminiApiError,
   extractViralClipsWithGemini,
   optimizeSocialCopyWithGemini,
   translateCaptionsWithGemini,
-} from './server/gemini';
+} from './server/gemini.ts';
 import type {
   CaptionLanguage,
   CaptionSegment,
@@ -18,7 +19,7 @@ import type {
   PublishJob,
   SocialPlatform,
   VideoProject,
-} from './src/types/studio';
+} from './src/types/studio.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -68,8 +69,13 @@ function getOAuthStatus(req?: Request): OAuthProviderStatus {
   };
 }
 
-function createSession(): SessionData {
-  const token = crypto.randomBytes(32).toString('hex');
+const SESSION_TOKEN_REGEX = /^[a-f0-9]{64}$/;
+
+function createSession(existingToken?: string): SessionData {
+  const token =
+    existingToken && SESSION_TOKEN_REGEX.test(existingToken)
+      ? existingToken
+      : crypto.randomBytes(32).toString('hex');
   const session: SessionData = {
     token,
     accounts: { youtube: null, instagram: null },
@@ -87,7 +93,13 @@ function getSessionFromRequest(req: Request): SessionData | null {
     return null;
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  return sessions.get(token) ?? null;
+  const existing = sessions.get(token);
+  if (existing) return existing;
+  // Re-hydrate seamlessly if Cloud Run routed request to a new/cold container instance
+  if (SESSION_TOKEN_REGEX.test(token)) {
+    return createSession(token);
+  }
+  return null;
 }
 
 function requireSession(req: Request, res: Response, next: NextFunction) {
@@ -218,7 +230,12 @@ async function startServer() {
       const message =
         error instanceof Error ? error.message : 'Unable to analyze YouTube video.';
       const status =
-        message.includes('valid YouTube') || message.includes('Paste a YouTube') ? 400 : 500;
+        error instanceof GeminiApiError
+          ? error.statusCode
+          : message.includes('valid YouTube') || message.includes('Paste a YouTube')
+            ? 400
+            : 500;
+      console.error(`[analyze-youtube] status=${status} error=${message}`);
       res.status(status).json({ error: message });
     }
   });
@@ -245,7 +262,9 @@ async function startServer() {
       res.json({ captions: translated });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Caption translation failed.';
-      res.status(500).json({ error: message });
+      const status = error instanceof GeminiApiError ? error.statusCode : 500;
+      console.error(`[translate-captions] status=${status} error=${message}`);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -273,7 +292,9 @@ async function startServer() {
       res.json(copy);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not optimize social copy.';
-      res.status(500).json({ error: message });
+      const status = error instanceof GeminiApiError ? error.statusCode : 500;
+      console.error(`[generate-copy] status=${status} error=${message}`);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -638,18 +659,24 @@ async function startServer() {
     res.json({ jobs: session.jobs });
   });
 
-  // Vite middleware in dev, static dist in production
-  if (process.env.NODE_ENV !== 'production') {
+  // Serve static dist in production / Cloud Run; lazy-load Vite middleware in dev
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndex = path.join(distPath, 'index.html');
+  const serveBuiltDist =
+    (process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE)) &&
+    fs.existsSync(distIndex);
+
+  if (!serveBuiltDist) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 

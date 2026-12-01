@@ -1,4 +1,4 @@
-import { extractYouTubeVideoId } from '../src/utils/clipUtils';
+import { extractYouTubeVideoId } from '../src/utils/clipUtils.ts';
 
 export interface YouTubeTranscriptLine {
   start: number;

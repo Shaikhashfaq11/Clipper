@@ -3,7 +3,7 @@ import type {
   CaptionWord,
   ConnectedAccount,
   SocialPlatform,
-} from '../types/studio';
+} from '../types/studio.ts';
 
 const YT_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 
