@@ -1,0 +1,6 @@
+{
+  "name": "ClipCut Studio",
+  "description": "Paste a YouTube link to automatically extract vertical social clips with synchronized on-video captions and publish directly to YouTube Shorts and Instagram Reels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

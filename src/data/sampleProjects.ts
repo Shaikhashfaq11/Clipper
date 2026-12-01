@@ -1,0 +1,438 @@
+import type {
+  CaptionPresetMeta,
+  CaptionStyleConfig,
+  VideoProject,
+} from '../types/studio';
+
+export const CREATOR_AVATAR_URL =
+  '/src/assets/images/avatar_creator_channel_1796118484433.jpg';
+
+export const CAPTION_PRESETS: CaptionPresetMeta[] = [
+  {
+    id: 'bold-pop',
+    name: 'Bold Pop',
+    description: 'High-impact word highlight for Shorts & Reels',
+    defaultHighlight: '#FACC15',
+    defaultText: '#FFFFFF',
+    defaultUppercase: true,
+  },
+  {
+    id: 'clean-box',
+    name: 'Clean Cinema',
+    description: 'Crisp studio subtitle bar with active word accent',
+    defaultHighlight: '#F43F5E',
+    defaultText: '#FFFFFF',
+    defaultUppercase: false,
+  },
+  {
+    id: 'karaoke-glow',
+    name: 'Karaoke Accent',
+    description: 'Active word color block for fast spoken hooks',
+    defaultHighlight: '#22C55E',
+    defaultText: '#FFFFFF',
+    defaultUppercase: true,
+  },
+  {
+    id: 'editorial',
+    name: 'Minimal Line',
+    description: 'Clean lower-third captions for podcasts & talks',
+    defaultHighlight: '#38BDF8',
+    defaultText: '#F8FAFC',
+    defaultUppercase: false,
+  },
+  {
+    id: 'creator-split',
+    name: 'Rapid 2-Word',
+    description: 'Punchy two-word cadence for high retention',
+    defaultHighlight: '#FB923C',
+    defaultText: '#FFFFFF',
+    defaultUppercase: true,
+  },
+];
+
+export const DEFAULT_CAPTION_STYLE: CaptionStyleConfig = {
+  enabled: true,
+  preset: 'bold-pop',
+  highlightColor: '#FACC15',
+  textColor: '#FFFFFF',
+  fontSize: 22,
+  position: 'bottom',
+  uppercase: true,
+  maxWordsPerChunk: 3,
+};
+
+export const HIGHLIGHT_SWATCHES = [
+  { label: 'Amber Yellow', value: '#FACC15' },
+  { label: 'Signal Coral', value: '#F43F5E' },
+  { label: 'Emerald Lime', value: '#22C55E' },
+  { label: 'Sky Cyan', value: '#38BDF8' },
+  { label: 'Warm Tangerine', value: '#FB923C' },
+  { label: 'Pure White', value: '#FFFFFF' },
+];
+
+export const SAMPLE_PROJECTS: VideoProject[] = [
+  {
+    id: 'proj-podcast-hinglish',
+    sourceType: 'youtube',
+    youtubeId: 'M7lc1UVf-VE',
+    sourceUrl: 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+    title: 'How Solo Creators Grow From 0 to 100K Using Short-Form Clips',
+    channelName: 'Aarav Talks Studio',
+    thumbnailUrl:
+      '/src/assets/images/sample_podcast_thumb_1796118478729.jpg',
+    durationSeconds: 742,
+    language: 'hinglish',
+    transcriptAvailable: true,
+    createdAt: '2026-12-01T08:30:00.000Z',
+    clips: [
+      {
+        id: 'clip-pod-1',
+        index: 1,
+        title: 'Pehle 3 Second Mein Audience Ko Kaise Rokein',
+        hookReason: 'Contrarian opener with immediate curiosity gap',
+        startTime: 12,
+        endTime: 46,
+        socialTitle: 'Pehle 3 second mein viewers scroll kyun rokte hain?',
+        socialDescription:
+          'Long video se best 30 second ka hook nikalo aur bold on-screen captions lagao. Retention seedha double hota hai.',
+        hashtags: ['#YouTubeShorts', '#CreatorTips', '#ReelsGrowth', '#Hinglish'],
+        captions: [
+          {
+            id: 'cap-1-1',
+            start: 12.0,
+            end: 15.2,
+            text: 'Zyada tar creators ek hi galti baar baar karte hain',
+          },
+          {
+            id: 'cap-1-2',
+            start: 15.2,
+            end: 18.8,
+            text: 'Wo video ke pehle teen second intro mein waste kar dete hain',
+          },
+          {
+            id: 'cap-1-3',
+            start: 18.8,
+            end: 22.6,
+            text: 'Viewer ko aapka naam nahi, apna solution chahiye',
+          },
+          {
+            id: 'cap-1-4',
+            start: 22.6,
+            end: 26.5,
+            text: 'Isliye seedha sabse strong punchline se clip start karo',
+          },
+          {
+            id: 'cap-1-5',
+            start: 26.5,
+            end: 30.8,
+            text: 'Aur video pe saaf bold captions zaroor add karo',
+          },
+          {
+            id: 'cap-1-6',
+            start: 30.8,
+            end: 35.4,
+            text: 'Kyunki 65 percent log Instagram Reels mute pe dekhte hain',
+          },
+          {
+            id: 'cap-1-7',
+            start: 35.4,
+            end: 40.2,
+            text: 'Jab har word screen pe sync hota hai toh watch time jump karta hai',
+          },
+          {
+            id: 'cap-1-8',
+            start: 40.2,
+            end: 46.0,
+            text: 'Bas ek long podcast se roz teen high-retention clips banao',
+          },
+        ],
+      },
+      {
+        id: 'clip-pod-2',
+        index: 2,
+        title: '1 Long Video = 5 Reels & Shorts Formula',
+        hookReason: 'Actionable repurposing workflow creators save & share',
+        startTime: 68,
+        endTime: 102,
+        socialTitle: '1 YouTube video se 5 viral Reels kaise nikalein',
+        socialDescription:
+          'Roz naya shoot karne ki zaroorat nahi. Ek detailed YouTube episode se 5 tight vertical clips extract karke YouTube aur Instagram dono par daalo.',
+        hashtags: ['#ContentRepurposing', '#InstagramReels', '#ShortsStrategy'],
+        captions: [
+          {
+            id: 'cap-2-1',
+            start: 68.0,
+            end: 72.0,
+            text: 'Roz naya video shoot karna sabse bada burnout trap hai',
+          },
+          {
+            id: 'cap-2-2',
+            start: 72.0,
+            end: 76.5,
+            text: 'Smart creators hafte mein sirf ek long YouTube video banate hain',
+          },
+          {
+            id: 'cap-2-3',
+            start: 76.5,
+            end: 81.2,
+            text: 'Phir usme se chaar ya paanch sabse sharp moments clip karte hain',
+          },
+          {
+            id: 'cap-2-4',
+            start: 81.2,
+            end: 86.0,
+            text: 'Har clip ko 9:16 vertical format mein frame karo',
+          },
+          {
+            id: 'cap-2-5',
+            start: 86.0,
+            end: 91.5,
+            text: 'Word-by-word captions lagao taaki eye contact break na ho',
+          },
+          {
+            id: 'cap-2-6',
+            start: 91.5,
+            end: 97.0,
+            text: 'Aur same dashboard se YouTube Shorts aur Reels pe publish karo',
+          },
+          {
+            id: 'cap-2-7',
+            start: 97.0,
+            end: 102.0,
+            text: 'Consistency aasan ho jaati hai jab workflow automated ho',
+          },
+        ],
+      },
+      {
+        id: 'clip-pod-3',
+        index: 3,
+        title: 'Why Captions Double Replay Rate on Reels',
+        hookReason: 'Clear data-backed takeaway on silent mobile viewing',
+        startTime: 124,
+        endTime: 156,
+        socialTitle: 'On-screen captions lagane se Reels reach kyun badhti hai',
+        socialDescription:
+          'Properly timed captions sirf accessibility nahi, retention multiplier hain. Try Bold Pop or Clean Cinema preset.',
+        hashtags: ['#VideoEditing', '#Captions', '#SocialMediaGrowth'],
+        captions: [
+          {
+            id: 'cap-3-1',
+            start: 124.0,
+            end: 128.0,
+            text: 'Kabhi notice kiya hai aap bina sound ke bhi Reels dekh lete ho?',
+          },
+          {
+            id: 'cap-3-2',
+            start: 128.0,
+            end: 132.5,
+            text: 'Metro mein, office mein, ya raat ko volume low rakh ke',
+          },
+          {
+            id: 'cap-3-3',
+            start: 132.5,
+            end: 137.4,
+            text: 'Agar video mein proper caption nahi hai toh viewer skip kar deta hai',
+          },
+          {
+            id: 'cap-3-4',
+            start: 137.4,
+            end: 142.8,
+            text: 'Lekin jab active word highlight hota hai toh brain lock ho jaata hai',
+          },
+          {
+            id: 'cap-3-5',
+            start: 142.8,
+            end: 149.2,
+            text: 'Teen se chaar words per line rakho, screen clean dikhti hai',
+          },
+          {
+            id: 'cap-3-6',
+            start: 149.2,
+            end: 156.0,
+            text: 'Yahi chhota change aapke next Short ko push kar sakta hai',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'proj-tech-founder',
+    sourceType: 'youtube',
+    youtubeId: 'aircAruvnKk',
+    sourceUrl: 'https://www.youtube.com/watch?v=aircAruvnKk',
+    title: 'Building Products People Actually Share — Founder Deep Dive',
+    channelName: 'Craft & Ship',
+    thumbnailUrl: '/src/assets/images/sample_tech_thumb_1796118477669.jpg',
+    durationSeconds: 915,
+    language: 'english',
+    transcriptAvailable: true,
+    createdAt: '2026-11-30T14:15:00.000Z',
+    clips: [
+      {
+        id: 'clip-tech-1',
+        index: 1,
+        title: 'Stop Adding Features Until One Workflow Feels Effortless',
+        hookReason: 'Sharp product lesson with memorable metaphor',
+        startTime: 18,
+        endTime: 48,
+        socialTitle: 'Why fewer features win faster growth',
+        socialDescription:
+          'Users do not share bloated dashboards. They share tools that finish a painful job in one click.',
+        hashtags: ['#StartupTips', '#ProductDesign', '#Founders', '#Shorts'],
+        captions: [
+          {
+            id: 'cap-t1-1',
+            start: 18.0,
+            end: 21.8,
+            text: 'Most founders think ten features will beat one great feature',
+          },
+          {
+            id: 'cap-t1-2',
+            start: 21.8,
+            end: 26.2,
+            text: 'In reality, every extra button slows down the moment of delight',
+          },
+          {
+            id: 'cap-t1-3',
+            start: 26.2,
+            end: 31.0,
+            text: 'Pick the single hardest step in your user workflow',
+          },
+          {
+            id: 'cap-t1-4',
+            start: 31.0,
+            end: 36.2,
+            text: 'Make that one step ten times faster than doing it manually',
+          },
+          {
+            id: 'cap-t1-5',
+            start: 36.2,
+            end: 42.0,
+            text: 'When someone finishes a task in thirty seconds, they tell friends',
+          },
+          {
+            id: 'cap-t1-6',
+            start: 42.0,
+            end: 48.0,
+            text: 'Speed and clarity are the best marketing you can build',
+          },
+        ],
+      },
+      {
+        id: 'clip-tech-2',
+        index: 2,
+        title: 'The 15-Minute Daily Distribution Habit',
+        hookReason: 'Repeatable daily framework for indie makers',
+        startTime: 85,
+        endTime: 117,
+        socialTitle: 'How to market your product in 15 minutes a day',
+        socialDescription:
+          'Record one short demo every week, slice the best moments into vertical clips, and publish across YouTube & Instagram.',
+        hashtags: ['#BuildInPublic', '#IndieHackers', '#SaaSGrowth'],
+        captions: [
+          {
+            id: 'cap-t2-1',
+            start: 85.0,
+            end: 89.2,
+            text: 'Building in silence is the fastest way to launch to crickets',
+          },
+          {
+            id: 'cap-t2-2',
+            start: 89.2,
+            end: 94.0,
+            text: 'Spend fifteen minutes sharing what you solved today',
+          },
+          {
+            id: 'cap-t2-3',
+            start: 94.0,
+            end: 99.5,
+            text: 'Show the real problem before you ever pitch the solution',
+          },
+          {
+            id: 'cap-t2-4',
+            start: 99.5,
+            end: 105.5,
+            text: 'Clip your clearest explanation and add crisp readable captions',
+          },
+          {
+            id: 'cap-t2-5',
+            start: 105.5,
+            end: 111.5,
+            text: 'Post it consistently on YouTube Shorts and Instagram Reels',
+          },
+          {
+            id: 'cap-t2-6',
+            start: 111.5,
+            end: 117.0,
+            text: 'Distribution compounds just like code does',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'proj-keynote-stage',
+    sourceType: 'youtube',
+    youtubeId: 'jNQXAC9IVRw',
+    sourceUrl: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+    title: 'Storytelling on Stage: Holding Attention for 60 Seconds Straight',
+    channelName: 'StageCraft Live',
+    thumbnailUrl: '/src/assets/images/sample_fitness_thumb_1796118481185.jpg',
+    durationSeconds: 540,
+    language: 'english',
+    transcriptAvailable: true,
+    createdAt: '2026-11-29T10:00:00.000Z',
+    clips: [
+      {
+        id: 'clip-stage-1',
+        index: 1,
+        title: 'Start Inside the Conflict, Never Before It',
+        hookReason: 'High-energy stage delivery with immediate narrative hook',
+        startTime: 5,
+        endTime: 35,
+        socialTitle: 'One storytelling shift that hooks any audience',
+        socialDescription:
+          'Drop the backstory. Open your clip at the exact moment something went wrong, then earn the rewind.',
+        hashtags: ['#Storytelling', '#PublicSpeaking', '#ViralClips'],
+        captions: [
+          {
+            id: 'cap-s1-1',
+            start: 5.0,
+            end: 9.2,
+            text: 'Never start a story with what you ate for breakfast',
+          },
+          {
+            id: 'cap-s1-2',
+            start: 9.2,
+            end: 14.0,
+            text: 'Drop your audience directly into the middle of the tension',
+          },
+          {
+            id: 'cap-s1-3',
+            start: 14.0,
+            end: 19.4,
+            text: 'Five minutes before the launch, every screen in the room went dark',
+          },
+          {
+            id: 'cap-s1-4',
+            start: 19.4,
+            end: 24.8,
+            text: 'Notice how immediately you wanted to hear what happened next',
+          },
+          {
+            id: 'cap-s1-5',
+            start: 24.8,
+            end: 30.0,
+            text: 'Tension earns attention — backstory only works after they care',
+          },
+          {
+            id: 'cap-s1-6',
+            start: 30.0,
+            end: 35.0,
+            text: 'Cut the first ten seconds of your next clip and watch retention jump',
+          },
+        ],
+      },
+    ],
+  },
+];
