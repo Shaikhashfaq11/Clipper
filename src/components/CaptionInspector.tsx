@@ -19,6 +19,7 @@ interface CaptionInspectorProps {
   onSeekTo: (time: number) => void;
   onTranslateCaptions: (lang: CaptionLanguage) => Promise<void>;
   isTranslating: boolean;
+  transcriptAvailable?: boolean;
   expandedLayout?: boolean;
 }
 
@@ -31,6 +32,7 @@ export function CaptionInspector({
   onSeekTo,
   onTranslateCaptions,
   isTranslating,
+  transcriptAvailable = true,
   expandedLayout = false,
 }: CaptionInspectorProps) {
   const [translateTarget, setTranslateTarget] = useState<CaptionLanguage>('hinglish');
@@ -322,10 +324,10 @@ export function CaptionInspector({
         <div className="flex items-center justify-between mb-3">
           <div>
             <h4 className="text-xs font-semibold text-white">
-              Timed Caption Lines ({clip.captions.length})
+              Spoken Caption Lines ({clip.captions.length})
             </h4>
             <p className="text-[11px] text-[#8D96AA]">
-              Edit any line to update the video caption live
+              Strictly streamer speech — edit any line live
             </p>
           </div>
           <button
@@ -343,7 +345,14 @@ export function CaptionInspector({
             expandedLayout ? 'max-h-[540px]' : 'max-h-[290px]'
           }`}
         >
-          {clip.captions.map((seg, idx) => {
+          {clip.captions.length === 0 ? (
+            <div className="rounded-lg border border-white/[0.08] bg-[#11141C] p-3.5 text-xs leading-relaxed text-[#9BA3B4]">
+              {transcriptAvailable
+                ? 'Is clip window mein streamer ki koi speech nahi mili. "+ Add Line" se caption add karein.'
+                : 'Is YouTube video par public transcript nahi mila, isliye koi fake caption add nahi kiya gaya. Streamer jo bol raha hai use "+ Add Line" se add karein.'}
+            </div>
+          ) : (
+            clip.captions.map((seg, idx) => {
             const isCurrent =
               currentTime >= seg.start - 0.05 && currentTime <= seg.end + 0.05;
             return (
@@ -408,7 +417,8 @@ export function CaptionInspector({
                 />
               </div>
             );
-          })}
+          })
+          )}
         </div>
       </div>
     </div>

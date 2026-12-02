@@ -189,6 +189,34 @@ async function startServer() {
     });
   });
 
+  // 1b. Same-origin SSRF-safe YouTube thumbnail proxy for untainted Canvas video downloads
+  app.get('/api/yt-thumb/:videoId', async (req, res) => {
+    const videoId = String(req.params.videoId || '');
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      res.status(400).send('Invalid video ID');
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, {
+        signal: controller.signal,
+      });
+      if (!upstream.ok) {
+        res.status(404).send('Thumbnail unavailable');
+        return;
+      }
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buffer);
+    } catch {
+      res.status(502).send('Thumbnail fetch failed');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // 2. Analyze YouTube URL -> metadata + transcript + Gemini viral clips + timed captions
   app.post('/api/analyze-youtube', requireSession, async (req, res) => {
     try {
@@ -203,7 +231,7 @@ async function startServer() {
         return;
       }
 
-      const metadata = await fetchYouTubeVideoData(url);
+      const metadata = await fetchYouTubeVideoData(url, language);
       const clips = await extractViralClipsWithGemini({
         metadata,
         language,

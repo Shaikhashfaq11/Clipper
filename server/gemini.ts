@@ -5,6 +5,10 @@ import type {
   ClipItem,
   SocialPlatform,
 } from '../src/types/studio.ts';
+import {
+  buildSpokenCaptionsFromTranscript,
+  sanitizeSpokenText,
+} from '../src/utils/clipUtils.ts';
 import type { YouTubeMetadataResult } from './youtube.ts';
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
@@ -116,6 +120,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const EXTRACT_CACHE_TTL_MS = 15 * 60 * 1000;
+const extractCache = new Map<string, CacheEntry<ClipItem[]>>();
+const inFlightExtractions = new Map<string, Promise<ClipItem[]>>();
+
 async function generateStructuredJson<T>(params: {
   contents: string;
   systemInstruction?: string;
@@ -123,37 +136,46 @@ async function generateStructuredJson<T>(params: {
 }): Promise<T> {
   const ai = getGeminiClient();
 
+  // Alternating models with exponential backoff + jitter to ride out transient 503 demand spikes
   const attempts: Array<{
     model: string;
-    delayMs: number;
+    baseDelayMs: number;
     thinkingLevel: ThinkingLevel;
     maxOutputTokens?: number;
   }> = [
-    { model: PRIMARY_MODEL, delayMs: 0, thinkingLevel: ThinkingLevel.LOW },
-    { model: PRIMARY_MODEL, delayMs: 800, thinkingLevel: ThinkingLevel.LOW },
+    { model: PRIMARY_MODEL, baseDelayMs: 0, thinkingLevel: ThinkingLevel.LOW },
     {
       model: FALLBACK_MODEL,
-      delayMs: 300,
+      baseDelayMs: 600,
       thinkingLevel: ThinkingLevel.MINIMAL,
       maxOutputTokens: 4096,
     },
+    { model: PRIMARY_MODEL, baseDelayMs: 1500, thinkingLevel: ThinkingLevel.LOW },
     {
       model: FALLBACK_MODEL,
-      delayMs: 1000,
+      baseDelayMs: 2800,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      maxOutputTokens: 4096,
+    },
+    { model: PRIMARY_MODEL, baseDelayMs: 4200, thinkingLevel: ThinkingLevel.LOW },
+    {
+      model: FALLBACK_MODEL,
+      baseDelayMs: 5500,
       thinkingLevel: ThinkingLevel.MINIMAL,
       maxOutputTokens: 4096,
     },
   ];
 
   let lastParsed = {
-    message: 'Unable to reach Gemini right now. Please try again.',
+    message: 'Gemini is temporarily busy. Please try again in a few seconds.',
     statusCode: 503,
     retryable: true,
   };
 
   for (const step of attempts) {
-    if (step.delayMs > 0) {
-      await sleep(step.delayMs);
+    if (step.baseDelayMs > 0) {
+      const jitter = Math.floor(Math.random() * 400);
+      await sleep(step.baseDelayMs + jitter);
     }
 
     try {
@@ -184,9 +206,6 @@ async function generateStructuredJson<T>(params: {
       return JSON.parse(rawText) as T;
     } catch (err) {
       lastParsed = parseFriendlyGeminiError(err);
-      console.warn(
-        `[gemini] ${step.model} failed (${lastParsed.statusCode}): ${lastParsed.message}`
-      );
       if (!lastParsed.retryable) {
         throw new GeminiApiError(lastParsed.message, lastParsed.statusCode);
       }
@@ -216,49 +235,74 @@ export async function extractViralClipsWithGemini(params: {
 }): Promise<ClipItem[]> {
   const count = Math.max(2, Math.min(5, params.clipCount ?? 4));
   const { metadata } = params;
+  const cacheKey = `${metadata.videoId}:${params.language}:${count}`;
 
-  const transcriptSample =
-    metadata.transcript.length > 0
+  const cached = extractCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  const pending = inFlightExtractions.get(cacheKey);
+  if (pending) {
+    return pending;
+  }
+
+  const runExtraction = async (): Promise<ClipItem[]> => {
+    const hasTranscript = metadata.transcript.length > 0;
+    const transcriptSample = hasTranscript
       ? metadata.transcript
-          .slice(0, 180)
-          .map((line) => `[${line.start.toFixed(1)}s] ${line.text}`)
+          .slice(0, 320)
+          .map((line) => {
+            const end = line.start + Math.max(0.5, line.duration || 2.2);
+            return `[${line.start.toFixed(1)}s-${end.toFixed(1)}s] ${line.text}`;
+          })
           .join('\n')
-      : 'No public transcript tracks were available. Generate realistic, tightly timed clip windows within the video duration based on the video title, channel topic, and structure.';
+      : 'NO_TRANSCRIPT_AVAILABLE';
 
-  const maxClipEnd = Math.max(45, metadata.durationSeconds);
-  const prompt = [
-    `You are a senior short-form video editor extracting the ${count} best vertical social clips (for YouTube Shorts & Instagram Reels) from this YouTube video.`,
-    `Video Title: "${metadata.title}"`,
-    `Channel: "${metadata.authorName}"`,
-    `Video Duration: ${maxClipEnd} seconds`,
-    `Video URL: ${metadata.canonicalUrl}`,
-    `Language Directive: ${getLanguageInstruction(params.language)}`,
-    ``,
-    `Transcript with timestamps:`,
-    transcriptSample,
-    ``,
-    `Requirements (keep every string concise and never repeat text):`,
-    `1. Return exactly ${count} distinct, non-overlapping clips.`,
-    `2. Each clip must be between 22 and 48 seconds long, strictly within 0 to ${maxClipEnd} seconds.`,
-    `3. Every clip must contain 5 to 8 sequential, tightly timed caption segments covering from startTime to endTime. Each caption text must be 5 to 10 words max.`,
-    `4. Include a concise title (max 70 chars), 1-line hookReason (max 90 chars), socialTitle (max 80 chars), socialDescription (max 180 chars), and 4 hashtags starting with #.`,
-  ].join('\n');
+    const maxClipEnd = Math.max(45, metadata.durationSeconds);
+    const captionRules = hasTranscript
+      ? [
+          `3. STRICT STREAMER-SPEECH-ONLY CAPTIONS: Every caption line MUST contain ONLY the exact spoken words the streamer/speaker actually said inside [startTime, endTime] from the transcript above.`,
+          `   - NEVER invent commentary, narrator intros, gameplay descriptions, or lines the streamer did not speak.`,
+          `   - NEVER include sound effects, music tags, or brackets like [Music], [Applause], or [Gunshot].`,
+          `   - If the requested language is Hinglish and the transcript is Hindi Devanagari, transliterate ONLY the exact spoken words into clean Roman Hinglish without adding extra words.`,
+          `   - Keep each caption timestamp tightly matched to the transcript timestamps inside [startTime, endTime].`,
+        ].join('\n')
+      : `3. NO_TRANSCRIPT_AVAILABLE: Return an EMPTY captions array ([]) for every clip. NEVER invent or fabricate dialogue that the streamer did not speak.`;
 
-  const parsed = await generateStructuredJson<{
-    clips?: Array<{
-      title?: string;
-      hookReason?: string;
-      startTime?: number;
-      endTime?: number;
-      socialTitle?: string;
-      socialDescription?: string;
-      hashtags?: string[];
-      captions?: Array<{ start?: number; end?: number; text?: string }>;
-    }>;
-  }>({
-    contents: prompt,
-    systemInstruction:
-      'You are an expert short-form video editor specializing in YouTube Shorts and Instagram Reels retention, hooks, and synchronized on-screen captions. Return compact, clean JSON matching the schema with zero repetition.',
+    const prompt = [
+      `You are a senior short-form video editor extracting the ${count} best vertical social clips (for YouTube Shorts & Instagram Reels) from this YouTube video.`,
+      `Video Title: "${metadata.title}"`,
+      `Channel: "${metadata.authorName}"`,
+      `Video Duration: ${maxClipEnd} seconds`,
+      `Video URL: ${metadata.canonicalUrl}`,
+      `Language Directive: ${getLanguageInstruction(params.language)}`,
+      ``,
+      `Spoken Transcript with exact timestamps:`,
+      transcriptSample,
+      ``,
+      `Requirements (keep every string concise and never repeat text):`,
+      `1. Return exactly ${count} distinct, non-overlapping highlight clips where the streamer is actively speaking or reacting.`,
+      `2. Each clip must be between 22 and 48 seconds long, strictly within 0 to ${maxClipEnd} seconds.`,
+      captionRules,
+      `4. Include a concise title (max 70 chars), 1-line hookReason (max 90 chars), socialTitle (max 80 chars), socialDescription (max 180 chars), and 4 hashtags starting with #.`,
+    ].join('\n');
+
+    const parsed = await generateStructuredJson<{
+      clips?: Array<{
+        title?: string;
+        hookReason?: string;
+        startTime?: number;
+        endTime?: number;
+        socialTitle?: string;
+        socialDescription?: string;
+        hashtags?: string[];
+        captions?: Array<{ start?: number; end?: number; text?: string }>;
+      }>;
+    }>({
+      contents: prompt,
+      systemInstruction:
+        'You are an expert gaming & creator short-form video editor. Captions MUST strictly quote ONLY what the streamer actually speaks from the transcript—zero invented commentary, zero SFX tags, and empty captions if no transcript exists. Return compact, clean JSON matching the schema.',
     responseSchema: {
       type: Type.OBJECT,
       required: ['clips'],
@@ -311,64 +355,92 @@ export async function extractViralClipsWithGemini(params: {
     throw new GeminiApiError('Could not extract clips from the video response.', 502);
   }
 
-  return parsed.clips.map((c, idx) => {
-    const rawStart = Number.isFinite(c.startTime) ? Number(c.startTime) : idx * 45 + 10;
-    const startTime = Math.max(0, Math.min(rawStart, Math.max(0, maxClipEnd - 15)));
-    const rawEnd = Number.isFinite(c.endTime) ? Number(c.endTime) : startTime + 32;
-    const endTime = Math.max(startTime + 12, Math.min(rawEnd, maxClipEnd));
+    return parsed.clips.map((c, idx) => {
+      const rawStart = Number.isFinite(c.startTime) ? Number(c.startTime) : idx * 45 + 10;
+      const startTime = Math.max(0, Math.min(rawStart, Math.max(0, maxClipEnd - 15)));
+      const rawEnd = Number.isFinite(c.endTime) ? Number(c.endTime) : startTime + 32;
+      const endTime = Math.max(startTime + 12, Math.min(rawEnd, maxClipEnd));
 
-    const rawCaps = Array.isArray(c.captions) ? c.captions : [];
-    const safeCaptions: CaptionSegment[] = rawCaps
-      .filter((cap) => typeof cap.text === 'string' && cap.text.trim().length > 0)
-      .map((cap, capIdx) => {
-        const segDur = (endTime - startTime) / Math.max(1, rawCaps.length);
-        const capStart =
-          Number.isFinite(cap.start) && Number(cap.start) >= startTime && Number(cap.start) < endTime
-            ? Number(cap.start)
-            : Number((startTime + capIdx * segDur).toFixed(2));
-        const capEnd =
-          Number.isFinite(cap.end) && Number(cap.end) > capStart && Number(cap.end) <= endTime + 0.5
-            ? Math.min(endTime, Number(cap.end))
-            : Number(Math.min(endTime, capStart + segDur).toFixed(2));
+      // Ground strictly in real transcript speech; NEVER fabricate fake captions when no transcript exists
+      const verbatimFromTranscript = hasTranscript
+        ? buildSpokenCaptionsFromTranscript(
+            metadata.transcript,
+            startTime,
+            endTime,
+            `cap-${idx + 1}-${Date.now()}`
+          )
+        : [];
 
-        return {
-          id: `cap-${idx + 1}-${capIdx + 1}-${Date.now()}`,
-          start: capStart,
-          end: Math.max(capStart + 0.5, capEnd),
-          text: cap.text!.trim(),
-        };
+      let finalCaptions: CaptionSegment[] = [];
+      if (hasTranscript) {
+        if (params.language === 'auto' && verbatimFromTranscript.length > 0) {
+          // Exact verbatim spoken words & exact timestamps from the streamer
+          finalCaptions = verbatimFromTranscript;
+        } else {
+          const rawCaps = Array.isArray(c.captions) ? c.captions : [];
+          const cleanedModelCaps: CaptionSegment[] = rawCaps
+            .map((cap) => ({ ...cap, cleanText: sanitizeSpokenText(cap.text ?? '') }))
+            .filter((cap) => cap.cleanText.length > 0)
+            .map((cap, capIdx, arr) => {
+              const segDur = (endTime - startTime) / Math.max(1, arr.length);
+              const capStart =
+                Number.isFinite(cap.start) && Number(cap.start) >= startTime && Number(cap.start) < endTime
+                  ? Number(cap.start)
+                  : Number((startTime + capIdx * segDur).toFixed(2));
+              const capEnd =
+                Number.isFinite(cap.end) && Number(cap.end) > capStart && Number(cap.end) <= endTime + 0.5
+                  ? Math.min(endTime, Number(cap.end))
+                  : Number(Math.min(endTime, capStart + segDur).toFixed(2));
+
+              return {
+                id: `cap-${idx + 1}-${capIdx + 1}-${Date.now()}`,
+                start: capStart,
+                end: Math.max(capStart + 0.5, capEnd),
+                text: cap.cleanText,
+              };
+            });
+
+          finalCaptions =
+            cleanedModelCaps.length > 0 ? cleanedModelCaps : verbatimFromTranscript;
+        }
+      }
+
+      const hashtags = (Array.isArray(c.hashtags) ? c.hashtags : ['#Shorts', '#Reels'])
+        .map((tag) => (tag.startsWith('#') ? tag : `#${tag.replace(/\s+/g, '')}`))
+        .slice(0, 6);
+
+      return {
+        id: `clip-${metadata.videoId}-${idx + 1}-${Date.now()}`,
+        index: idx + 1,
+        title: (c.title || `Highlight Clip ${idx + 1}`).trim(),
+        hookReason: (c.hookReason || 'High-retention hook moment').trim(),
+        startTime: Number(startTime.toFixed(1)),
+        endTime: Number(endTime.toFixed(1)),
+        socialTitle: (c.socialTitle || c.title || `Clip ${idx + 1}`).trim().slice(0, 95),
+        socialDescription: (
+          c.socialDescription ||
+          `Extracted from ${metadata.title} by ${metadata.authorName}.`
+        ).trim(),
+        hashtags,
+        captions: finalCaptions,
+      };
+    });
+  };
+
+  const promise = runExtraction()
+    .then((clips) => {
+      extractCache.set(cacheKey, {
+        value: clips,
+        expiresAt: Date.now() + EXTRACT_CACHE_TTL_MS,
       });
+      return clips;
+    })
+    .finally(() => {
+      inFlightExtractions.delete(cacheKey);
+    });
 
-    const hashtags = (Array.isArray(c.hashtags) ? c.hashtags : ['#Shorts', '#Reels'])
-      .map((tag) => (tag.startsWith('#') ? tag : `#${tag.replace(/\s+/g, '')}`))
-      .slice(0, 6);
-
-    return {
-      id: `clip-${metadata.videoId}-${idx + 1}-${Date.now()}`,
-      index: idx + 1,
-      title: (c.title || `Highlight Clip ${idx + 1}`).trim(),
-      hookReason: (c.hookReason || 'High-retention hook moment').trim(),
-      startTime: Number(startTime.toFixed(1)),
-      endTime: Number(endTime.toFixed(1)),
-      socialTitle: (c.socialTitle || c.title || `Clip ${idx + 1}`).trim().slice(0, 95),
-      socialDescription: (
-        c.socialDescription ||
-        `Extracted from ${metadata.title} by ${metadata.authorName}.`
-      ).trim(),
-      hashtags,
-      captions:
-        safeCaptions.length > 0
-          ? safeCaptions
-          : [
-              {
-                id: `cap-fallback-${idx + 1}`,
-                start: startTime,
-                end: endTime,
-                text: (c.title || metadata.title).trim(),
-              },
-            ],
-    };
-  });
+  inFlightExtractions.set(cacheKey, promise);
+  return promise;
 }
 
 export async function translateCaptionsWithGemini(params: {
@@ -377,7 +449,9 @@ export async function translateCaptionsWithGemini(params: {
 }): Promise<CaptionSegment[]> {
   const payload = params.captions.map((c) => ({ id: c.id, text: c.text }));
 
-  const rawText = await generateStructuredJson({
+  const parsed = await generateStructuredJson<{
+    items?: Array<{ id?: string; text?: string }>;
+  }>({
     contents: [
       `Translate or adapt the following short-form video caption lines.`,
       `Target Style: ${getLanguageInstruction(params.targetLanguage)}`,
@@ -386,11 +460,13 @@ export async function translateCaptionsWithGemini(params: {
     ].join('\n'),
     responseSchema: {
       type: Type.OBJECT,
+      required: ['items'],
       properties: {
         items: {
           type: Type.ARRAY,
           items: {
             type: Type.OBJECT,
+            required: ['id', 'text'],
             properties: {
               id: { type: Type.STRING },
               text: { type: Type.STRING },
@@ -401,9 +477,6 @@ export async function translateCaptionsWithGemini(params: {
     },
   });
 
-  const parsed = JSON.parse(rawText) as {
-    items?: Array<{ id?: string; text?: string }>;
-  };
   const map = new Map<string, string>();
   for (const item of parsed.items ?? []) {
     if (item.id && item.text) {
@@ -428,7 +501,11 @@ export async function optimizeSocialCopyWithGemini(params: {
     .map((p) => (p === 'youtube' ? 'YouTube Shorts' : 'Instagram Reels'))
     .join(' and ');
 
-  const rawText = await generateStructuredJson({
+  const parsed = await generateStructuredJson<{
+    socialTitle?: string;
+    socialDescription?: string;
+    hashtags?: string[];
+  }>({
     contents: [
       `Write an engaging social media title, short description, and 5 discoverable hashtags for ${platformLabel || 'YouTube Shorts and Instagram Reels'}.`,
       `Language: ${getLanguageInstruction(params.language)}`,
@@ -438,6 +515,7 @@ export async function optimizeSocialCopyWithGemini(params: {
     ].join('\n'),
     responseSchema: {
       type: Type.OBJECT,
+      required: ['socialTitle', 'socialDescription', 'hashtags'],
       properties: {
         socialTitle: { type: Type.STRING },
         socialDescription: { type: Type.STRING },
@@ -448,12 +526,6 @@ export async function optimizeSocialCopyWithGemini(params: {
       },
     },
   });
-
-  const parsed = JSON.parse(rawText) as {
-    socialTitle?: string;
-    socialDescription?: string;
-    hashtags?: string[];
-  };
 
   return {
     socialTitle: (parsed.socialTitle || params.clipTitle).trim().slice(0, 95),

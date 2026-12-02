@@ -1,4 +1,5 @@
-import { extractYouTubeVideoId } from '../src/utils/clipUtils.ts';
+import { extractYouTubeVideoId, sanitizeSpokenText } from '../src/utils/clipUtils.ts';
+import type { CaptionLanguage } from '../src/types/studio.ts';
 
 export interface YouTubeTranscriptLine {
   start: number;
@@ -21,6 +22,7 @@ const YT_ID_STRICT = /^[a-zA-Z0-9_-]{11}$/;
 
 function decodeXmlEntities(input: string): string {
   return input
+    .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -34,12 +36,14 @@ function decodeXmlEntities(input: string): string {
 
 function parseTimedTextXml(xml: string): YouTubeTranscriptLine[] {
   const lines: YouTubeTranscriptLine[] = [];
-  const regex = /<text\s+start="([\d.]+)"(?:\s+dur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/g;
+
+  // Format 1: Classic <text start="1.23" dur="2.5">...</text>
+  const textRegex = /<text\s+start="([\d.]+)"(?:\s+dur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/g;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(xml)) !== null) {
+  while ((match = textRegex.exec(xml)) !== null) {
     const start = parseFloat(match[1]);
     const duration = parseFloat(match[2] ?? '3');
-    const text = decodeXmlEntities(match[3]);
+    const text = sanitizeSpokenText(decodeXmlEntities(match[3]));
     if (Number.isFinite(start) && text.length > 0) {
       lines.push({
         start: Number(start.toFixed(2)),
@@ -48,19 +52,43 @@ function parseTimedTextXml(xml: string): YouTubeTranscriptLine[] {
       });
     }
   }
+
+  if (lines.length > 0) return lines;
+
+  // Format 2: srv3 <p t="12340" d="3000">...</p> (milliseconds)
+  const pRegex = /<p\s+[^>]*t="(\d+)"(?:\s+d="(\d+)")?[^>]*>([\s\S]*?)<\/p>/g;
+  while ((match = pRegex.exec(xml)) !== null) {
+    const startMs = parseInt(match[1], 10);
+    const durMs = parseInt(match[2] ?? '3000', 10);
+    const text = sanitizeSpokenText(decodeXmlEntities(match[3]));
+    if (Number.isFinite(startMs) && text.length > 0) {
+      lines.push({
+        start: Number((startMs / 1000).toFixed(2)),
+        duration: Number((Number.isFinite(durMs) && durMs > 0 ? durMs / 1000 : 2.5).toFixed(2)),
+        text,
+      });
+    }
+  }
+
   return lines;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 6000,
+  init?: RequestInit
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
+      ...init,
       signal: controller.signal,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+        ...(init?.headers ?? {}),
       },
     });
   } finally {
@@ -68,11 +96,64 @@ async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response
   }
 }
 
+async function fetchTranscriptFromTracks(
+  tracks: Array<{ baseUrl?: string; languageCode?: string }>,
+  preferredLanguage: CaptionLanguage = 'auto'
+): Promise<YouTubeTranscriptLine[]> {
+  const preferHindiFirst = preferredLanguage === 'hindi' || preferredLanguage === 'hinglish';
+  const preferredTrack = preferHindiFirst
+    ? tracks.find((t) => t.languageCode === 'hi' || t.languageCode === 'hi-Latn') ||
+      tracks.find((t) => t.languageCode === 'en-IN') ||
+      tracks.find((t) => t.languageCode === 'en') ||
+      tracks.find((t) => t.languageCode?.startsWith('hi')) ||
+      tracks.find((t) => t.languageCode?.startsWith('en')) ||
+      tracks[0]
+    : tracks.find((t) => t.languageCode === 'en') ||
+      tracks.find((t) => t.languageCode === 'en-IN') ||
+      tracks.find((t) => t.languageCode === 'hi') ||
+      tracks.find((t) => t.languageCode?.startsWith('en')) ||
+      tracks[0];
+
+  if (!preferredTrack?.baseUrl) return [];
+
+  try {
+    const parsedTrackUrl = new URL(preferredTrack.baseUrl);
+    // Strict SSRF check: only allow youtube.com timedtext URLs
+    if (
+      parsedTrackUrl.protocol === 'https:' &&
+      (parsedTrackUrl.hostname === 'www.youtube.com' ||
+        parsedTrackUrl.hostname === 'youtube.com') &&
+      parsedTrackUrl.pathname.startsWith('/api/timedtext')
+    ) {
+      const capRes = await fetchWithTimeout(parsedTrackUrl.toString(), 5000);
+      if (capRes.ok) {
+        const xml = await capRes.text();
+        const parsed = parseTimedTextXml(xml);
+        if (parsed.length > 0) return parsed;
+      }
+
+      // Retry with explicit srv3 format if default XML returned empty
+      parsedTrackUrl.searchParams.set('fmt', 'srv3');
+      const srv3Res = await fetchWithTimeout(parsedTrackUrl.toString(), 5000);
+      if (srv3Res.ok) {
+        const xml = await srv3Res.text();
+        return parseTimedTextXml(xml);
+      }
+    }
+  } catch {
+    // ignore malformed track URL
+  }
+  return [];
+}
+
 /**
  * Fetches YouTube metadata and public transcript safely using only a strictly validated 11-char video ID.
  * Never makes requests to arbitrary user-provided hosts.
  */
-export async function fetchYouTubeVideoData(rawUrl: string): Promise<YouTubeMetadataResult> {
+export async function fetchYouTubeVideoData(
+  rawUrl: string,
+  preferredLanguage: CaptionLanguage = 'auto'
+): Promise<YouTubeMetadataResult> {
   const videoId = extractYouTubeVideoId(rawUrl);
   if (!videoId || !YT_ID_STRICT.test(videoId)) {
     throw new Error('Please paste a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).');
@@ -94,7 +175,6 @@ export async function fetchYouTubeVideoData(rawUrl: string): Promise<YouTubeMeta
       const data = (await oembedRes.json()) as {
         title?: string;
         author_name?: string;
-        thumbnail_url?: string;
       };
       if (typeof data.title === 'string' && data.title.trim()) {
         title = data.title.trim();
@@ -104,10 +184,11 @@ export async function fetchYouTubeVideoData(rawUrl: string): Promise<YouTubeMeta
       }
     }
   } catch {
-    // Continue gracefully to watch page fallback
+    // Continue gracefully
   }
 
-  // 2. Attempt to extract duration & public captionTracks from YouTube watch HTML
+  // 2. Attempt YouTube watch HTML for duration, captionTracks, and Innertube fallback
+  let innertubeKey: string | null = null;
   try {
     const watchRes = await fetchWithTimeout(canonicalUrl, 6000);
     if (watchRes.ok) {
@@ -121,11 +202,16 @@ export async function fetchYouTubeVideoData(rawUrl: string): Promise<YouTubeMeta
         }
       }
 
+      const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
+      if (keyMatch) {
+        innertubeKey = keyMatch[1];
+      }
+
       // Extract captionTracks JSON safely
       const tracksMarker = '"captionTracks":';
       const idx = html.indexOf(tracksMarker);
       if (idx !== -1) {
-        const slice = html.slice(idx + tracksMarker.length, idx + tracksMarker.length + 20000);
+        const slice = html.slice(idx + tracksMarker.length, idx + tracksMarker.length + 24000);
         const arrayStart = slice.indexOf('[');
         if (arrayStart !== -1) {
           let depth = 0;
@@ -146,34 +232,81 @@ export async function fetchYouTubeVideoData(rawUrl: string): Promise<YouTubeMeta
               baseUrl?: string;
               languageCode?: string;
             }>;
-
-            const preferredTrack =
-              tracks.find((t) => t.languageCode === 'en') ||
-              tracks.find((t) => t.languageCode === 'hi') ||
-              tracks[0];
-
-            if (preferredTrack?.baseUrl) {
-              const parsedTrackUrl = new URL(preferredTrack.baseUrl);
-              // Strict SSRF check: only allow youtube.com timedtext URLs
-              if (
-                parsedTrackUrl.protocol === 'https:' &&
-                (parsedTrackUrl.hostname === 'www.youtube.com' ||
-                  parsedTrackUrl.hostname === 'youtube.com') &&
-                parsedTrackUrl.pathname.startsWith('/api/timedtext')
-              ) {
-                const capRes = await fetchWithTimeout(parsedTrackUrl.toString(), 5000);
-                if (capRes.ok) {
-                  const xml = await capRes.text();
-                  transcript = parseTimedTextXml(xml);
-                }
-              }
-            }
+            transcript = await fetchTranscriptFromTracks(tracks, preferredLanguage);
           }
         }
       }
     }
   } catch {
-    // Non-fatal: Gemini will still analyze video metadata/context
+    // Non-fatal
+  }
+
+  // 3. Innertube ANDROID + IOS player fallback if desktop watch page omitted captionTracks
+  if (transcript.length === 0 && innertubeKey) {
+    const innertubeClients = [
+      {
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        androidSdkVersion: 34,
+        hl: preferredLanguage === 'hindi' || preferredLanguage === 'hinglish' ? 'hi' : 'en',
+        gl: 'IN',
+      },
+      {
+        clientName: 'IOS',
+        clientVersion: '20.10.4',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        hl: 'en',
+        gl: 'IN',
+      },
+    ];
+
+    for (const client of innertubeClients) {
+      if (transcript.length > 0) break;
+      try {
+        const playerRes = await fetchWithTimeout(
+          `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(innertubeKey)}`,
+          5000,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              videoId,
+              context: { client },
+            }),
+          }
+        );
+
+        if (playerRes.ok) {
+          const playerData = (await playerRes.json()) as {
+            videoDetails?: { lengthSeconds?: string; title?: string; author?: string };
+            captions?: {
+              playerCaptionsTracklistRenderer?: {
+                captionTracks?: Array<{ baseUrl?: string; languageCode?: string }>;
+              };
+            };
+          };
+
+          const dur = Number(playerData.videoDetails?.lengthSeconds);
+          if (Number.isFinite(dur) && dur >= 10) {
+            durationSeconds = dur;
+          }
+          if (playerData.videoDetails?.title && title.startsWith('YouTube Video (')) {
+            title = playerData.videoDetails.title;
+          }
+          if (playerData.videoDetails?.author && authorName === 'YouTube Creator') {
+            authorName = playerData.videoDetails.author;
+          }
+
+          const tracks = playerData.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+          if (Array.isArray(tracks) && tracks.length > 0) {
+            transcript = await fetchTranscriptFromTracks(tracks, preferredLanguage);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
   }
 
   return {

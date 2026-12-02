@@ -1,5 +1,9 @@
 export type AspectRatio = '9:16' | '1:1' | '16:9';
 
+export type FrameLayoutMode = 'streamer-split' | 'full-gameplay' | 'center-crop';
+
+export type FacecamCorner = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+
 export type CaptionPresetId =
   | 'bold-pop'
   | 'clean-box'

@@ -72,7 +72,7 @@ export function UrlIngestBar({
               onChange={(e) => onLanguageChange(e.target.value as CaptionLanguage)}
               className="rounded-lg border border-white/[0.1] bg-[#0B0D11] px-3 py-2.5 text-sm text-[#E2E8F0] focus:border-[#F43F5E] focus:outline-none cursor-pointer"
             >
-              <option value="auto">Captions: Auto</option>
+              <option value="auto">Captions: Streamer Exact</option>
               <option value="hinglish">Captions: Hinglish</option>
               <option value="english">Captions: English</option>
               <option value="hindi">Captions: Hindi</option>
@@ -124,9 +124,18 @@ export function UrlIngestBar({
         {errorMessage && (
           <div
             role="alert"
-            className="mt-3 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3.5 py-2 text-xs text-[#FCA5A5]"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3.5 py-2 text-xs text-[#FCA5A5]"
           >
-            {errorMessage}
+            <span>{errorMessage}</span>
+            {urlInput.trim().length > 0 && !isAnalyzing && (
+              <button
+                type="button"
+                onClick={(ev) => onSubmitUrl(ev as unknown as FormEvent)}
+                className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/20 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#EF4444]/30 transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 

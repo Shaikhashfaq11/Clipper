@@ -86,7 +86,7 @@ export function Header({
       {/* Compact mobile navigation row */}
       <nav
         aria-label="Mobile navigation"
-        className="flex md:hidden items-center gap-1 overflow-x-auto border-t border-white/[0.06] px-3 py-1.5"
+        className="grid grid-cols-4 md:hidden gap-1 border-t border-white/[0.06] px-2 py-1.5"
       >
         {NAV_ITEMS.map((item) => {
           const isActive = activeView === item.id;
@@ -96,7 +96,7 @@ export function Header({
               type="button"
               onClick={() => onNavigate(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`rounded-md px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              className={`rounded-md px-1.5 py-2 text-[11px] font-medium text-center truncate transition-colors ${
                 isActive
                   ? 'bg-[#1A1E27] text-white'
                   : 'text-[#9BA3B4] hover:text-white'

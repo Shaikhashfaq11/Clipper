@@ -60,7 +60,7 @@ export default function App() {
 
   // Ingest bar state
   const [urlInput, setUrlInput] = useState<string>('');
-  const [language, setLanguage] = useState<CaptionLanguage>('hinglish');
+  const [language, setLanguage] = useState<CaptionLanguage>('auto');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
 
@@ -70,6 +70,7 @@ export default function App() {
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
 
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const videoStageAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const selectedClip = useMemo<ClipItem>(() => {
     return (
@@ -163,6 +164,27 @@ export default function App() {
     setLanguage(sample.language);
   }, []);
 
+  const ensureSessionToken = useCallback(async (): Promise<string | null> => {
+    if (sessionToken) return sessionToken;
+    try {
+      const res = await fetch('/api/session', { method: 'POST' });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        token: string;
+        oauthStatus: OAuthProviderStatus;
+        accounts: ConnectedAccount[];
+        jobs: PublishJob[];
+      };
+      setSessionToken(data.token);
+      setOAuthStatus(data.oauthStatus);
+      setConnectedAccounts(data.accounts);
+      setPublishJobs(data.jobs);
+      return data.token;
+    } catch {
+      return null;
+    }
+  }, [sessionToken]);
+
   const handleAnalyzeYouTube = async (e: FormEvent) => {
     e.preventDefault();
     setAnalyzeError(null);
@@ -178,9 +200,17 @@ export default function App() {
     setIsAnalyzing(true);
     setIsPlaying(false);
     try {
+      const token = await ensureSessionToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
       const res = await fetch('/api/analyze-youtube', {
         method: 'POST',
-        headers: authHeaders(),
+        headers,
         body: JSON.stringify({
           url: urlInput.trim(),
           language,
@@ -197,6 +227,9 @@ export default function App() {
       setSelectedClipId(nextProject.clips[0].id);
       setCurrentTime(nextProject.clips[0].startTime + 0.4);
       setActiveView('studio');
+      setTimeout(() => {
+        videoStageAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
     } catch (err) {
       setAnalyzeError(
         err instanceof Error ? err.message : 'Unable to analyze YouTube link.'
@@ -551,7 +584,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0B0D11] text-[#F4F6FA]">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#0B0D11] text-[#F4F6FA]">
       <Header
         activeView={activeView}
         onNavigate={setActiveView}
@@ -579,7 +612,7 @@ export default function App() {
       )}
 
       {activeView === 'studio' && (
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col lg:flex-row">
+        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col overflow-x-hidden lg:flex-row">
           <ClipList
             project={project}
             selectedClipId={selectedClip.id}
@@ -592,24 +625,26 @@ export default function App() {
             isAnalyzing={isAnalyzing}
           />
 
-          <VideoStage
-            project={project}
-            clip={selectedClip}
-            currentTime={currentTime}
-            isPlaying={isPlaying}
-            aspectRatio={aspectRatio}
-            captionStyle={captionStyle}
-            onTimeChange={setCurrentTime}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
-            onSetPlaying={setIsPlaying}
-            onAspectRatioChange={setAspectRatio}
-            onUpdateClipRange={handleUpdateClipRange}
-          />
+          <div ref={videoStageAnchorRef} className="order-1 lg:order-2 flex flex-1 min-w-0">
+            <VideoStage
+              project={project}
+              clip={selectedClip}
+              currentTime={currentTime}
+              isPlaying={isPlaying}
+              aspectRatio={aspectRatio}
+              captionStyle={captionStyle}
+              onTimeChange={setCurrentTime}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onSetPlaying={setIsPlaying}
+              onAspectRatioChange={setAspectRatio}
+              onUpdateClipRange={handleUpdateClipRange}
+            />
+          </div>
 
           {/* Right Studio Inspector: Captions + Publish */}
           <aside
             aria-label="Caption and publish inspector"
-            className="flex flex-col border-t border-white/[0.08] bg-[#10131A] lg:w-[370px] lg:shrink-0 lg:border-t-0 lg:border-l"
+            className="order-3 flex flex-col border-t border-white/[0.08] bg-[#10131A] lg:w-[370px] lg:shrink-0 lg:border-t-0 lg:border-l"
           >
             <div
               role="tablist"
@@ -660,6 +695,7 @@ export default function App() {
                   }}
                   onTranslateCaptions={handleTranslateCaptions}
                   isTranslating={isTranslating}
+                  transcriptAvailable={project.transcriptAvailable}
                 />
               ) : (
                 <PublishInspector
@@ -684,7 +720,7 @@ export default function App() {
       )}
 
       {activeView === 'captions' && (
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col lg:flex-row">
+        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col overflow-x-hidden lg:flex-row">
           <div className="lg:w-[440px] lg:shrink-0 lg:border-r border-white/[0.08]">
             <VideoStage
               project={project}
@@ -713,6 +749,7 @@ export default function App() {
               }}
               onTranslateCaptions={handleTranslateCaptions}
               isTranslating={isTranslating}
+              transcriptAvailable={project.transcriptAvailable}
               expandedLayout
             />
           </div>

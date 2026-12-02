@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildClipDownloadFilename,
+  buildSpokenCaptionsFromTranscript,
   buildTimedWords,
   clampClipRange,
   extractYouTubeVideoId,
@@ -10,6 +12,9 @@ import {
   generateSRT,
   generateVTT,
   getActiveCaptionAtTime,
+  getFacecamCropBox,
+  pickSupportedVideoFormat,
+  sanitizeSpokenText,
   validatePublishPayload,
 } from './clipUtils';
 import type { CaptionSegment, ConnectedAccount } from '../types/studio';
@@ -149,3 +154,68 @@ test('validatePublishPayload enforces platform connection, title, and schedule r
   assert.equal(validWithWarning.valid, true);
   assert.equal(validWithWarning.warnings.length, 1);
 });
+
+test('sanitizeSpokenText removes music/SFX tags and preserves only streamer speech', () => {
+  assert.equal(sanitizeSpokenText('[Music]'), '');
+  assert.equal(sanitizeSpokenText('♪ [Applause] ♪'), '');
+  assert.equal(sanitizeSpokenText('>> Bhai peeche banda hai [Gunshot] maro!'), 'Bhai peeche banda hai maro!');
+  assert.equal(sanitizeSpokenText('(music) Let us go squad!'), 'Let us go squad!');
+});
+
+test('buildSpokenCaptionsFromTranscript extracts strictly spoken lines inside clip window', () => {
+  const transcript = [
+    { start: 5, duration: 3, text: 'Before clip speech' },
+    { start: 10, duration: 2.5, text: '[Music]' },
+    { start: 12, duration: 3, text: '>> Bhai clutch kar diya!' },
+    { start: 15, duration: 3, text: 'Ek aur aa raha hai left se' },
+    { start: 40, duration: 3, text: 'After clip speech' },
+  ];
+
+  const caps = buildSpokenCaptionsFromTranscript(transcript, 10, 25, 'clip1');
+  assert.equal(caps.length, 2);
+  assert.equal(caps[0].text, 'Bhai clutch kar diya!');
+  assert.equal(caps[0].start, 12);
+  assert.equal(caps[1].text, 'Ek aur aa raha hai left se');
+  assert.equal(caps[1].start, 15);
+
+  // Empty transcript returns zero fabricated captions
+  assert.deepEqual(buildSpokenCaptionsFromTranscript([], 10, 25), []);
+});
+
+test('getFacecamCropBox anchors accurately to all four stream corners', () => {
+  const bl = getFacecamCropBox('bottom-left', 3, 1920, 1080);
+  assert.deepEqual(bl, { sx: 0, sy: 720, sw: 640, sh: 360 });
+
+  const br = getFacecamCropBox('bottom-right', 3, 1920, 1080);
+  assert.deepEqual(br, { sx: 1280, sy: 720, sw: 640, sh: 360 });
+
+  const tl = getFacecamCropBox('top-left', 3, 1920, 1080);
+  assert.deepEqual(tl, { sx: 0, sy: 0, sw: 640, sh: 360 });
+
+  const tr = getFacecamCropBox('top-right', 3, 1920, 1080);
+  assert.deepEqual(tr, { sx: 1280, sy: 0, sw: 640, sh: 360 });
+
+  const trClose = getFacecamCropBox('top-right', 4.8, 1920, 1080);
+  assert.deepEqual(trClose, { sx: 1520, sy: 0, sw: 400, sh: 225 });
+});
+
+test('pickSupportedVideoFormat prefers MP4 when available and falls back to WebM', () => {
+  const mp4Result = pickSupportedVideoFormat((m) => m === 'video/mp4');
+  assert.deepEqual(mp4Result, { mimeType: 'video/mp4', ext: 'mp4' });
+
+  const webmResult = pickSupportedVideoFormat((m) => m === 'video/webm;codecs=vp9,opus');
+  assert.deepEqual(webmResult, { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' });
+
+  const fallbackResult = pickSupportedVideoFormat(() => false);
+  assert.deepEqual(fallbackResult, { mimeType: '', ext: 'webm' });
+});
+
+test('buildClipDownloadFilename creates clean safe filenames', () => {
+  assert.equal(
+    buildClipDownloadFilename('MY FIRST DAY IN VICE CITY | GTA 6!', '9:16', 'mp4'),
+    'my-first-day-in-vice-city-gta-6-9x16.mp4'
+  );
+  assert.equal(buildClipDownloadFilename('!!!', '1:1', 'webm'), 'clipcut-clip-1x1.webm');
+});
+
+

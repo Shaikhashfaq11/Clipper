@@ -22,7 +22,7 @@ export function ClipList({
   return (
     <aside
       aria-label="Extracted clips"
-      className="flex flex-col border-b border-white/[0.08] bg-[#10131A] lg:border-b-0 lg:border-r lg:w-[310px] lg:shrink-0"
+      className="order-2 lg:order-1 flex flex-col border-t lg:border-t-0 border-b border-white/[0.08] bg-[#10131A] lg:border-b-0 lg:border-r lg:w-[310px] lg:shrink-0"
     >
       {/* Source video summary */}
       <div className="border-b border-white/[0.08] p-4">
